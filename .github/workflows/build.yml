@@ -1,4 +1,4 @@
-name: LuGram iOS
+name: LunGram iOS
 on:
   workflow_dispatch:
     inputs:
@@ -21,16 +21,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Extract checked-in source overlay
-        run: unzip -q -o LuGram-source.zip
+        run: unzip -q -o LunGram-source.zip
       - run: python3 -m unittest discover -s tests -v
       - if: inputs.mode != 'preflight'
         env:
-          LUGRAM_API_ID: ${{ secrets.LUGRAM_API_ID }}
-          LUGRAM_API_HASH: ${{ secrets.LUGRAM_API_HASH }}
-          LUGRAM_TEAM_ID: ${{ secrets.LUGRAM_TEAM_ID }}
-          LUGRAM_CERT_P12_BASE64: ${{ secrets.LUGRAM_CERT_P12_BASE64 }}
-          LUGRAM_CERT_PASSWORD: ${{ secrets.LUGRAM_CERT_PASSWORD }}
-          LUGRAM_PROFILES_ZIP_BASE64: ${{ secrets.LUGRAM_PROFILES_ZIP_BASE64 }}
+          LUNGRAM_API_ID: ${{ secrets.LUNGRAM_API_ID }}
+          LUNGRAM_API_HASH: ${{ secrets.LUNGRAM_API_HASH }}
+          LUNGRAM_TEAM_ID: ${{ secrets.LUNGRAM_TEAM_ID }}
+          LUNGRAM_CERT_P12_BASE64: ${{ secrets.LUNGRAM_CERT_P12_BASE64 }}
+          LUNGRAM_CERT_PASSWORD: ${{ secrets.LUNGRAM_CERT_PASSWORD }}
+          LUNGRAM_PROFILES_ZIP_BASE64: ${{ secrets.LUNGRAM_PROFILES_ZIP_BASE64 }}
           BUILD_MODE: ${{ inputs.mode }}
           COMPUTE: ${{ inputs.authorize_compute }}
         run: |
@@ -48,7 +48,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Extract checked-in source overlay
-        run: unzip -q -o LuGram-source.zip
+        run: unzip -q -o LunGram-source.zip
       - name: Exact Xcode and macOS check
         run: |
           test -d "$DEVELOPER_DIR"
@@ -58,31 +58,31 @@ jobs:
       - run: python3 scripts/prepare.py
       - name: Owner configuration
         env:
-          LUGRAM_API_ID: ${{ secrets.LUGRAM_API_ID }}
-          LUGRAM_API_HASH: ${{ secrets.LUGRAM_API_HASH }}
-          LUGRAM_TEAM_ID: ${{ secrets.LUGRAM_TEAM_ID }}
-        run: python3 scripts/configure.py "$RUNNER_TEMP/lugram-config.json"
+          LUNGRAM_API_ID: ${{ secrets.LUNGRAM_API_ID }}
+          LUNGRAM_API_HASH: ${{ secrets.LUNGRAM_API_HASH }}
+          LUNGRAM_TEAM_ID: ${{ secrets.LUNGRAM_TEAM_ID }}
+        run: python3 scripts/configure.py "$RUNNER_TEMP/lungram-config.json"
       - name: Generate simulator project (not a device IPA)
         if: inputs.mode == 'simulator-project'
         working-directory: upstream
         run: |
-          python3 build-system/Make/Make.py --cacheDir="$RUNNER_TEMP/lugram-bazel-cache" generateProject             --configurationPath="$RUNNER_TEMP/lugram-config.json" --xcodeManagedCodesigning --disableProvisioningProfiles
+          python3 build-system/Make/Make.py --cacheDir="$RUNNER_TEMP/lungram-bazel-cache" generateProject             --configurationPath="$RUNNER_TEMP/lungram-config.json" --xcodeManagedCodesigning --disableProvisioningProfiles
       - name: Prepare and validate signing
         if: inputs.mode == 'signed-ipa'
         env:
-          LUGRAM_TEAM_ID: ${{ secrets.LUGRAM_TEAM_ID }}
-          LUGRAM_CERT_P12_BASE64: ${{ secrets.LUGRAM_CERT_P12_BASE64 }}
-          LUGRAM_CERT_PASSWORD: ${{ secrets.LUGRAM_CERT_PASSWORD }}
-          LUGRAM_PROFILES_ZIP_BASE64: ${{ secrets.LUGRAM_PROFILES_ZIP_BASE64 }}
+          LUNGRAM_TEAM_ID: ${{ secrets.LUNGRAM_TEAM_ID }}
+          LUNGRAM_CERT_P12_BASE64: ${{ secrets.LUNGRAM_CERT_P12_BASE64 }}
+          LUNGRAM_CERT_PASSWORD: ${{ secrets.LUNGRAM_CERT_PASSWORD }}
+          LUNGRAM_PROFILES_ZIP_BASE64: ${{ secrets.LUNGRAM_PROFILES_ZIP_BASE64 }}
         run: |
           umask 077
-          python3 scripts/prepare_signing.py "$RUNNER_TEMP/lugram-signing"
-          KEYCHAIN="$RUNNER_TEMP/lugram.keychain-db"
+          python3 scripts/prepare_signing.py "$RUNNER_TEMP/lungram-signing"
+          KEYCHAIN="$RUNNER_TEMP/lungram.keychain-db"
           PASS="$(openssl rand -hex 24)"
           security create-keychain -p "$PASS" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$PASS" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/lugram-signing/certs/owner.p12" -P "$LUGRAM_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security import "$RUNNER_TEMP/lungram-signing/certs/owner.p12" -P "$LUNGRAM_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PASS" "$KEYCHAIN" >/dev/null
           security list-keychains -d user -s "$KEYCHAIN"
           security find-identity -v -p codesigning "$KEYCHAIN" | grep -Eq '[1-9][0-9]* valid identities found'
@@ -90,19 +90,19 @@ jobs:
         if: inputs.mode == 'signed-ipa'
         working-directory: upstream
         run: |
-          python3 build-system/Make/Make.py --cacheDir="$RUNNER_TEMP/lugram-bazel-cache" build             --configurationPath="$RUNNER_TEMP/lugram-config.json"             --codesigningInformationPath="$RUNNER_TEMP/lugram-signing" --configuration=release_arm64             --buildNumber="$GITHUB_RUN_NUMBER" --outputBuildArtifactsPath="$RUNNER_TEMP/lugram-artifacts"
+          python3 build-system/Make/Make.py --cacheDir="$RUNNER_TEMP/lungram-bazel-cache" build             --configurationPath="$RUNNER_TEMP/lungram-config.json"             --codesigningInformationPath="$RUNNER_TEMP/lungram-signing" --configuration=release_arm64             --buildNumber="$GITHUB_RUN_NUMBER" --outputBuildArtifactsPath="$RUNNER_TEMP/lungram-artifacts"
           mkdir -p "$GITHUB_WORKSPACE/build"
-          cp "$RUNNER_TEMP/lugram-artifacts/Telegram.ipa" "$GITHUB_WORKSPACE/build/LuGram.ipa"
-          unzip -t "$GITHUB_WORKSPACE/build/LuGram.ipa" >/dev/null
+          cp "$RUNNER_TEMP/lungram-artifacts/Telegram.ipa" "$GITHUB_WORKSPACE/build/LunGram.ipa"
+          unzip -t "$GITHUB_WORKSPACE/build/LunGram.ipa" >/dev/null
       - uses: actions/upload-artifact@v4
         if: inputs.mode == 'signed-ipa'
         with:
-          name: LuGram-IPA
-          path: build/LuGram.ipa
+          name: LunGram-IPA
+          path: build/LunGram.ipa
           retention-days: 7
           if-no-files-found: error
       - name: Delete signing material
         if: always()
         run: |
-          security delete-keychain "$RUNNER_TEMP/lugram.keychain-db" || true
-          rm -rf "$RUNNER_TEMP/lugram-signing" "$RUNNER_TEMP/lugram-config.json" "$RUNNER_TEMP/lugram-artifacts"
+          security delete-keychain "$RUNNER_TEMP/lungram.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/lungram-signing" "$RUNNER_TEMP/lungram-config.json" "$RUNNER_TEMP/lungram-artifacts"
