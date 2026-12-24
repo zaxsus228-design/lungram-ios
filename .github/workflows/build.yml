@@ -1,0 +1,108 @@
+name: LuGram iOS
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        description: Build type
+        options: [preflight, simulator-project, signed-ipa]
+        default: preflight
+      authorize_compute:
+        type: boolean
+        description: "I checked billing/spend limits and authorize macOS runner time"
+        default: false
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract checked-in source overlay
+        run: unzip -q -o LuGram-source.zip
+      - run: python3 -m unittest discover -s tests -v
+      - if: inputs.mode != 'preflight'
+        env:
+          LUGRAM_API_ID: ${{ secrets.LUGRAM_API_ID }}
+          LUGRAM_API_HASH: ${{ secrets.LUGRAM_API_HASH }}
+          LUGRAM_TEAM_ID: ${{ secrets.LUGRAM_TEAM_ID }}
+          LUGRAM_CERT_P12_BASE64: ${{ secrets.LUGRAM_CERT_P12_BASE64 }}
+          LUGRAM_CERT_PASSWORD: ${{ secrets.LUGRAM_CERT_PASSWORD }}
+          LUGRAM_PROFILES_ZIP_BASE64: ${{ secrets.LUGRAM_PROFILES_ZIP_BASE64 }}
+          BUILD_MODE: ${{ inputs.mode }}
+          COMPUTE: ${{ inputs.authorize_compute }}
+        run: |
+          test "$COMPUTE" = true || { echo "Mac runner explicitly not authorized"; exit 1; }
+          python3 scripts/check_secrets.py "$BUILD_MODE"
+  build:
+    needs: preflight
+    if: inputs.mode != 'preflight' && inputs.authorize_compute
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract checked-in source overlay
+        run: unzip -q -o LuGram-source.zip
+      - name: Exact Xcode and macOS check
+        run: |
+          test -d "$DEVELOPER_DIR"
+          test "$(xcodebuild -version | head -1)" = "Xcode 27.1"
+          test "$(sw_vers -productVersion | cut -d. -f1)" = "27"
+          df -h .
+      - run: python3 scripts/prepare.py
+      - name: Owner configuration
+        env:
+          LUGRAM_API_ID: ${{ secrets.LUGRAM_API_ID }}
+          LUGRAM_API_HASH: ${{ secrets.LUGRAM_API_HASH }}
+          LUGRAM_TEAM_ID: ${{ secrets.LUGRAM_TEAM_ID }}
+        run: python3 scripts/configure.py "$RUNNER_TEMP/lugram-config.json"
+      - name: Generate simulator project (not a device IPA)
+        if: inputs.mode == 'simulator-project'
+        working-directory: upstream
+        run: |
+          python3 build-system/Make/Make.py --cacheDir="$RUNNER_TEMP/lugram-bazel-cache" generateProject             --configurationPath="$RUNNER_TEMP/lugram-config.json" --xcodeManagedCodesigning --disableProvisioningProfiles
+      - name: Prepare and validate signing
+        if: inputs.mode == 'signed-ipa'
+        env:
+          LUGRAM_TEAM_ID: ${{ secrets.LUGRAM_TEAM_ID }}
+          LUGRAM_CERT_P12_BASE64: ${{ secrets.LUGRAM_CERT_P12_BASE64 }}
+          LUGRAM_CERT_PASSWORD: ${{ secrets.LUGRAM_CERT_PASSWORD }}
+          LUGRAM_PROFILES_ZIP_BASE64: ${{ secrets.LUGRAM_PROFILES_ZIP_BASE64 }}
+        run: |
+          umask 077
+          python3 scripts/prepare_signing.py "$RUNNER_TEMP/lugram-signing"
+          KEYCHAIN="$RUNNER_TEMP/lugram.keychain-db"
+          PASS="$(openssl rand -hex 24)"
+          security create-keychain -p "$PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$PASS" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/lugram-signing/certs/owner.p12" -P "$LUGRAM_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$PASS" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN"
+          security find-identity -v -p codesigning "$KEYCHAIN" | grep -Eq '[1-9][0-9]* valid identities found'
+      - name: Build signed IPA through pinned upstream
+        if: inputs.mode == 'signed-ipa'
+        working-directory: upstream
+        run: |
+          python3 build-system/Make/Make.py --cacheDir="$RUNNER_TEMP/lugram-bazel-cache" build             --configurationPath="$RUNNER_TEMP/lugram-config.json"             --codesigningInformationPath="$RUNNER_TEMP/lugram-signing" --configuration=release_arm64             --buildNumber="$GITHUB_RUN_NUMBER" --outputBuildArtifactsPath="$RUNNER_TEMP/lugram-artifacts"
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          cp "$RUNNER_TEMP/lugram-artifacts/Telegram.ipa" "$GITHUB_WORKSPACE/build/LuGram.ipa"
+          unzip -t "$GITHUB_WORKSPACE/build/LuGram.ipa" >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'signed-ipa'
+        with:
+          name: LuGram-IPA
+          path: build/LuGram.ipa
+          retention-days: 7
+          if-no-files-found: error
+      - name: Delete signing material
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/lugram.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/lugram-signing" "$RUNNER_TEMP/lugram-config.json" "$RUNNER_TEMP/lugram-artifacts"
