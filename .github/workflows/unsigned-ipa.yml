@@ -47,6 +47,24 @@ jobs:
           s = s[:pos] + '    bazel_command_line.set_disable_provisioning_profiles()\n    bazel_command_line.common_build_args += ["--features=disable_legacy_signing"]\n' + s[pos:]
           compile(s, str(p), 'exec')
           p.write_text(s)
+          # Apple's Bazel rules normally require an embedded profile for every device
+          # bundle. Omit it only for the explicit compile-only, no-signing feature.
+          rules = Path('build-system/bazel-rules/rules_apple/apple/internal/ios_rules.bzl')
+          r = rules.read_text()
+          for func, field in (('_ios_application_impl', 'provisioning_profile'), ('_ios_extension_impl', 'provisioning_profile')):
+              begin = r.index('def ' + func + '(')
+              end = r.find('\ndef ', begin + 1)
+              if end == -1: end = len(r)
+              section = r[begin:end]
+              needle = ('    if platform_prerequisites.platform.is_device:\n'
+                        '        processor_partials.append(\n'
+                        '            partials.provisioning_profile_partial(\n'
+                        '                actions = actions,\n'
+                        '                profile_artifact = ' + field + ',')
+              assert section.count(needle) == 1, func
+              section = section.replace(needle, needle.replace('is_device:', 'is_device and (' + field + ' or "disable_legacy_signing" not in features):'))
+              r = r[:begin] + section + r[end:]
+          rules.write_text(r)
           PY
           python3 build-system/Make/Make.py build \
             --configurationPath="$RUNNER_TEMP/lungram-config.json" \
