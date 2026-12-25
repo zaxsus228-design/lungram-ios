@@ -85,6 +85,24 @@ jobs:
           xcrun vtool -show-build "$APP/$EXE" | grep -Eq 'platform IOS$'
           echo 'Device arm64 IPA; requires signing before installation.'
           ls -lh build/LunGram-for-resign.ipa
+      - name: Package separate standalone build for standard re-signing
+        run: |
+          python3 scripts/package_standalone.py build/LunGram-for-resign.ipa build/LunGram-Standalone-for-resign.ipa
+          unzip -q build/LunGram-Standalone-for-resign.ipa -d "$RUNNER_TEMP/verify-lungram-standalone"
+          APP=$(find "$RUNNER_TEMP/verify-lungram-standalone/Payload" -maxdepth 1 -name '*.app' -type d | head -1)
+          test -n "$APP"
+          test "$(/usr/libexec/PlistBuddy -c 'Print LunGramStandalone' "$APP/Info.plist")" = 'true'
+          test ! -d "$APP/PlugIns"
+          test ! -d "$APP/Watch"
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Info.plist")
+          xcrun lipo -archs "$APP/$EXE" | grep -qw arm64
+          xcrun vtool -show-build "$APP/$EXE" | grep -Eq 'platform IOS$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LunGram-Standalone-IPA-for-resign
+          path: build/LunGram-Standalone-for-resign.ipa
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: LunGram-IPA-for-resign
