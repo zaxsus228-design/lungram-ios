@@ -1,0 +1,78 @@
+name: LunGram arm64 IPA for re-signing
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract overlay and check inputs
+        env:
+          LUNGRAM_API_ID: ${{ secrets.LUNGRAM_API_ID }}
+          LUNGRAM_API_HASH: ${{ secrets.LUNGRAM_API_HASH }}
+          LUNGRAM_TEAM_ID: ${{ secrets.LUNGRAM_TEAM_ID || '0000000000' }}
+        run: |
+          unzip -q -o LunGram-source.zip
+          python3 scripts/configure.py "$RUNNER_TEMP/lungram-config.json"
+          python3 -m unittest discover -s tests -v
+      - name: Verify Xcode and free runner disk
+        run: |
+          test -d "$DEVELOPER_DIR"
+          test "$(xcodebuild -version | head -1)" = 'Xcode 27.1'
+          test "$(sw_vers -productVersion | cut -d. -f1)" = '27'
+          sudo xcode-select -s "$DEVELOPER_DIR"
+          for xcode in /Applications/Xcode_*.app; do
+            [ "$(cd "$xcode" && pwd -P)" = "$(cd "$DEVELOPER_DIR/../.." && pwd -P)" ] || sudo rm -rf "$xcode"
+          done
+          df -h .
+      - run: python3 scripts/prepare.py
+      - name: Compile device binary without a distribution signature
+        working-directory: upstream
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('build-system/Make/Make.py')
+          s = p.read_text()
+          start = s.index('def build(bazel, arguments):')
+          needle = '    bazel_command_line.set_configuration(arguments.configuration)\n'
+          pos = s.index(needle, start) + len(needle)
+          assert pos < s.index('    bazel_command_line.invoke_build()', start)
+          s = s[:pos] + '    bazel_command_line.set_disable_provisioning_profiles()\n    bazel_command_line.common_build_args += ["--features=disable_legacy_signing"]\n' + s[pos:]
+          compile(s, str(p), 'exec')
+          p.write_text(s)
+          PY
+          python3 build-system/Make/Make.py build \
+            --configurationPath="$RUNNER_TEMP/lungram-config.json" \
+            --xcodeManagedCodesigning --configuration=release_arm64 \
+            --buildNumber="$GITHUB_RUN_NUMBER"
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          cp bazel-bin/Telegram/Telegram.ipa "$GITHUB_WORKSPACE/build/LunGram-for-resign.ipa"
+      - name: Validate IPA payload and device architecture
+        run: |
+          unzip -t build/LunGram-for-resign.ipa >/dev/null
+          unzip -q build/LunGram-for-resign.ipa -d "$RUNNER_TEMP/verify-lungram"
+          APP=$(find "$RUNNER_TEMP/verify-lungram/Payload" -maxdepth 1 -name '*.app' -type d | head -1)
+          test -n "$APP"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = 'ru.lunder.lungram'
+          EXE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Info.plist")
+          test -f "$APP/$EXE"
+          xcrun lipo -archs "$APP/$EXE" | grep -qw arm64
+          xcrun vtool -show-build "$APP/$EXE" | grep -Eq 'platform IOS$'
+          echo 'Device arm64 IPA; requires signing before installation.'
+          ls -lh build/LunGram-for-resign.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LunGram-IPA-for-resign
+          path: build/LunGram-for-resign.ipa
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove temporary configuration
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lungram-config.json"
